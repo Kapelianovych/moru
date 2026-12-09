@@ -1,10 +1,20 @@
+/**
+ * @import { ObserverLike, SubscriptionLike, ObservableLike } from "../source/observers.js";
+ */
+
 import { Controller, Observe } from "@moru/controller";
 import { vi, describe, expect, test } from "vitest";
 
 import { render } from "./render.js";
 
+/**
+ * @implements {ObservableLike<number, never>}
+ */
 class Store {
   #value = 0;
+  /**
+   * @type {Set<ObserverLike<number, never>>}
+   */
   #subscribers = new Set();
 
   get value() {
@@ -13,31 +23,43 @@ class Store {
 
   set value(value) {
     this.#value = value;
-    this.#subscribers.forEach((callback) => {
-      callback(value);
+    this.#subscribers.forEach((observer) => {
+      observer.next?.(value);
     });
   }
 
   /**
-   * @param {function(number): void} callback
-   * @returns {VoidFunction}
+   * @param {ObserverLike<number, never>} observer
+   * @returns {SubscriptionLike}
    */
-  subscribe(callback) {
-    this.#subscribers.add(callback);
+  subscribe(observer) {
+    this.#subscribers.add(observer);
 
-    return () => {
-      this.#subscribers.delete(callback);
+    return {
+      unsubscribe: () => {
+        this.#subscribers.delete(observer);
+      },
     };
   }
 }
 
+/**
+ * @param {ObserverLike<number, never>} value
+ * @returns {SubscriptionLike}
+ */
+function defaultSubscribe(value) {
+  return { unsubscribe() {} };
+}
+
 describe("observers", () => {
-  test("observe subscribes to subscription function when element is mounted", () => {
-    const fn = vi.fn();
+  test("observe subscribes to observable when element is mounted", () => {
+    const fn = vi.fn(defaultSubscribe);
+    const store = new Store();
+    store.subscribe = fn;
 
     @Controller()
     class ObserverTestElement extends HTMLElement {
-      @Observe(fn)
+      @Observe(store)
       foo() {}
     }
 
@@ -50,38 +72,12 @@ describe("observers", () => {
     expect(fn).toHaveBeenCalledOnce();
   });
 
-  test("subscriber method is running when notifier is updated", () => {
+  test("subscriber method is running when observable emits a value", () => {
     const fn = vi.fn();
     const store = new Store();
 
     @Controller()
     class ObserverTest1Element extends HTMLElement {
-      /**
-       * @param {number} value
-       */
-      @Observe((consume) => {
-        return store.subscribe(consume);
-      })
-      foo(value) {
-        fn(value);
-      }
-    }
-
-    render(`
-      <observer-test1 />
-    `);
-
-    store.value = 1;
-
-    expect(fn).toHaveBeenCalledExactlyOnceWith(1);
-  });
-
-  test("notifier object can be observed", () => {
-    const fn = vi.fn();
-    const store = new Store();
-
-    @Controller()
-    class ObserverTest2Element extends HTMLElement {
       /**
        * @param {number} value
        */
@@ -92,7 +88,7 @@ describe("observers", () => {
     }
 
     render(`
-      <observer-test2 />
+      <observer-test1 />
     `);
 
     store.value = 1;
@@ -157,5 +153,139 @@ describe("observers", () => {
     store.value = 1;
 
     expect(fn).toHaveBeenCalledOnce();
+  });
+
+  test("field observer receives emitted values", () => {
+    const fn = vi.fn();
+    const store = new Store();
+
+    @Controller()
+    class ObserverFieldElement extends HTMLElement {
+      @Observe(store)
+      observer = { next: fn };
+    }
+
+    render("<observer-field />");
+    store.value = 1;
+
+    expect(fn).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  test("subscriber method is called with its element as this", () => {
+    const store = new Store();
+
+    @Controller()
+    class BoundObserverElement extends HTMLElement {
+      value = 0;
+
+      /**
+       * @param {number} value
+       */
+      @Observe(store)
+      update(value) {
+        this.value = value;
+      }
+    }
+
+    const container = render("<bound-observer />");
+    const element =
+      /**
+       * @type {BoundObserverElement}
+       */ (container.firstElementChild);
+
+    store.value = 7;
+
+    expect(element.value).toBe(7);
+  });
+
+  test("subscription is unsubscribed once when element disconnects", () => {
+    const unsubscribe = vi.fn();
+    const store = { subscribe: vi.fn(() => ({ unsubscribe })) };
+
+    @Controller()
+    class UnsubscribeObserverElement extends HTMLElement {
+      @Observe(store)
+      foo() {}
+    }
+
+    const container = render("<unsubscribe-observer />");
+    container.firstElementChild?.remove();
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  test("repeated reconnections keep one active subscription", () => {
+    const store = new Store();
+    const fn = vi.fn();
+
+    @Controller()
+    class ReconnectObserverElement extends HTMLElement {
+      /**
+       * @param {number} value
+       */
+      @Observe(store)
+      foo(value) {
+        fn(value);
+      }
+    }
+
+    const container = render("<reconnect-observer />");
+    const element =
+      /**
+       * @type {ReconnectObserverElement}
+       */
+      (container.firstElementChild);
+
+    for (let index = 0; index < 3; index += 1) {
+      container.removeChild(element);
+      container.append(element);
+    }
+
+    store.value = 1;
+
+    expect(fn).toHaveBeenCalledOnce();
+  });
+
+  test("disconnecting one element leaves other subscribers active", () => {
+    const store = new Store();
+    const first = vi.fn();
+    const second = vi.fn();
+
+    @Controller()
+    class IndependentObserverElement extends HTMLElement {
+      /**
+       * @param {number} value
+       */
+      @Observe(store)
+      foo(value) {
+        this.callback(value);
+      }
+
+      /**
+       * @param {unknown} _
+       */
+      callback(_) {}
+    }
+
+    const container = render("");
+    const firstElement =
+      /**
+       * @type {IndependentObserverElement}
+       */
+      (document.createElement("independent-observer"));
+    const secondElement =
+      /**
+       * @type {IndependentObserverElement}
+       */
+      (document.createElement("independent-observer"));
+    firstElement.callback = first;
+    secondElement.callback = second;
+    container.append(firstElement, secondElement);
+    firstElement.remove();
+
+    store.value = 1;
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledExactlyOnceWith(1);
   });
 });

@@ -6,60 +6,66 @@ import { InternalController } from "./internal-controller.js";
 
 /**
  * @template A
- * @callback ObserverSubscriber
- * @param {function(A): void} consume
- * @returns {VoidFunction}
+ * @template B
+ * @typedef {Object} ObserverLike
+ * @property {function(A): void} [next]
+ * @property {function(B): void} [error]
+ * @property {VoidFunction} [complete]
+ */
+
+/**
+ * @typedef {Object} SubscriptionLike
+ * @property {VoidFunction} unsubscribe
  */
 
 /**
  * @template A
- * @typedef {Object} Observer
- * @property {ObserverSubscriber<A>} subscribe
+ * @template B
+ * @typedef {Object} ObservableLike
+ * @property {function(ObserverLike<A, B>): SubscriptionLike} subscribe
  */
 
 /**
  * @template A
- * @typedef {Object} ObserverRecord
- * @property {Parameters<ObserverSubscriber<A>>[0]} consume
- * @property {ObserverSubscriber<A>} subscribe
+ * @template B
+ * @param {ObservableLike<A, B>} observable
  */
-
-/**
- * @template A
- * @param {Observer<A> | ObserverSubscriber<A>} observer
- */
-export function Observe(observer) {
-  const subscribe =
-    typeof observer === "function"
-      ? observer
-      : observer.subscribe.bind(observer);
+export function Observe(observable) {
   /**
-   * @param {ObserverRecord<A>['consume']} consume
-   * @param {ClassMethodDecoratorContext<CustomElement, ObserverRecord<A>['consume']>} context
+   * @param {ObserverLike<A, B>["next"] | undefined} _
+   * @param {|
+   *   ClassMethodDecoratorContext<CustomElement, NonNullable<ObserverLike<A, B>["next"]>>
+   *   | ClassFieldDecoratorContext<CustomElement, ObserverLike<A, B>>
+   * } context
    */
-  return (consume, context) => {
+  return (_, context) => {
     context.addInitializer(function () {
-      initialiseSubscription(this, subscribe, consume.bind(this));
+      const consume = context.access.get(this);
+      const observer =
+        typeof consume === "function" ? { next: consume.bind(this) } : consume;
+      initialiseSubscription(this, observable, observer);
     });
   };
 }
 
 /**
  * @template A
+ * @template B
  * @param {CustomElement} classInstance
- * @param {ObserverSubscriber<A>} subscribe
- * @param {ObserverRecord<A>['consume']} consume
+ * @param {ObservableLike<A, B>} observable
+ * @param {ObserverLike<A, B>} observer
  * @returns {void}
  */
-function initialiseSubscription(classInstance, subscribe, consume) {
+function initialiseSubscription(classInstance, observable, observer) {
   const internalController = InternalController.resolve(classInstance);
   internalController.initialisers.add(() => {
-    const unsubscribe = subscribe(consume);
-
-    internalController.disposals.add(unsubscribe);
+    const subscription = observable.subscribe(observer);
+    internalController.disposals.add(
+      subscription.unsubscribe.bind(subscription),
+    );
     internalController.disposals.add(() => {
       // Initialise subscription again in case node will be reattached to DOM.
-      initialiseSubscription(classInstance, subscribe, consume);
+      initialiseSubscription(classInstance, observable, observer);
     });
   });
 }
